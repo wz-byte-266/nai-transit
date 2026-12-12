@@ -22,6 +22,7 @@ StateDirectory=nai-transit
 StateDirectoryMode=0700
 WorkingDirectory=/opt/nai-transit
 Environment=NAI_HOME=/var/lib/nai-transit
+LoadCredential=admin:/etc/nai-transit/admin
 LoadCredential=wrap:/etc/nai-transit/wrap
 {extra}
 ExecStart=/opt/nai-transit/node /opt/nai-transit/server.mjs --vps
@@ -85,18 +86,34 @@ def atomic(path,content,mode):
     tmp.chmod(mode)
     tmp.replace(path)
 
+def configure_admin():
+    path=CONF/'admin'
+    while True:
+        password=getpass.getpass('控制台管理员密码（至少 10 个字符'+('，留空保留当前密码' if path.exists() else '')+'） ')
+        if not password and path.exists():return
+        if not 10<=len(password.strip())<=256:
+            print('请设置 10 到 256 个字符的密码')
+            continue
+        if password!=getpass.getpass('再次输入密码 '):
+            print('两次密码不一致')
+            continue
+        salt=os.urandom(16)
+        digest=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000)
+        atomic(path,json.dumps(dict(salt=salt.hex(),hash=digest.hex())).encode(),0o600)
+        return
+
 def check():
     for i in range(60):
         try:
-            with urlopen(Request('http://127.0.0.1:8787/settings',headers={'X-Local':'1'}),timeout=2) as r:
+            with urlopen(Request('http://127.0.0.1:8787/health',headers={'X-Local':'1'}),timeout=2) as r:
                 s=json.load(r)
-            for path,status in [('/calls',404),('/ai/generate-image',401)]:
-                try:urlopen('http://127.0.0.1:8788'+path,b'{}',timeout=2)
+            for path,status in [('/calls',401),('/ai/generate-image',401)]:
+                try:urlopen('http://127.0.0.1:8788'+path,None if path=='/calls' else b'{}',timeout=2)
                 except HTTPError as e:
                     if e.code!=status:raise
                 else:sys.exit('公网入口权限检查失败')
-            if s['tunnel']:
-                print('隧道已连接，API 地址',s['tunnel'])
+            if s['admin'] and s['tunnel']:
+                print('打开以下 HTTPS 地址，使用管理员密码登录并配置原始 Key',s['tunnel'])
                 return
         except OSError:pass
         time.sleep(1)
@@ -110,7 +127,7 @@ def main():
     arch={'x86_64':'amd64','aarch64':'arm64'}.get(platform.machine())
     if not arch:sys.exit('仅支持 x86_64 和 arm64')
     if int(subprocess.check_output(['systemctl','--version']).split()[1])<247:sys.exit('需要 systemd 247+')
-    if not UNIT.exists() and (ROOT.exists() or CONF.exists()) and not (CONF/'novelai').exists():
+    if not UNIT.exists() and (ROOT.exists() or CONF.exists()) and not (CONF/'novelai').exists() and not (CONF/'admin').exists():
         sys.exit('目标目录已存在，请检查 /opt/nai-transit 和 /etc/nai-transit')
     if not UNIT.exists():
         for port in (8787,8788):
@@ -131,6 +148,7 @@ def main():
             print('请将该域名的 Cloudflare Tunnel 服务设为 http://127.0.0.1:8788')
             secret('cloudflare','Cloudflare Tunnel Token')
             extra='LoadCredential=cloudflare:/etc/nai-transit/cloudflare\nEnvironment=PUBLIC_URL=https://'+domain
+        configure_admin()
         if not (CONF/'wrap').exists():
             atomic(CONF/'wrap',os.urandom(32),0o600)
         if (CONF/'novelai').exists():
@@ -143,8 +161,6 @@ def main():
         atomic(UNIT,SERVICE.format(extra=extra).encode(),0o644)
     for cmd in [['daemon-reload'],['enable','nai-transit'],['restart','nai-transit']]:
         subprocess.run(['systemctl',*cmd],check=True)
-    print('在个人电脑执行 ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 用户名@VPS地址')
-    print('打开 http://127.0.0.1:8787 配置 NovelAI 原始 Key 并复制中转 Key')
     check()
 
 if __name__=='__main__':main()

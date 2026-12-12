@@ -21,7 +21,7 @@ dialog h2{margin:0 0 10px}dialog input{width:100%;margin:8px 0}
 dialog nav{justify-content:flex-end;margin-top:15px}
 #keyError{color:#a54b30}
 </style>
-<header><b>墨笺　<small style="display:inline;color:#bdd8cb;font-size:13px">NovelAI 提示词库</small></b><button id="addr"></button></header>
+<header><b>墨笺　<small style="display:inline;color:#bdd8cb;font-size:13px">NovelAI 提示词库</small></b><nav><button id="addr"></button><button hidden id="logout">退出登录</button></nav></header>
 <main><div style="margin-bottom:16px"><nav><button id="public">公网地址</button><button id="copykey">复制中转 Key</button><button id="rotate">重置 Key</button><button id="configure">配置 NAI 原始 Key</button><small id="state"></small></nav></div>
 <nav><input id="search" placeholder="搜索名称、分类或完整请求…" type="search"><select id="filter"></select><button id="refresh">刷新</button></nav>
 <div id="msg" role="status"></div>
@@ -42,7 +42,8 @@ const $=id=>document.getElementById(id)
 let offset=0,cat='*',current,seq=0,view=0
 const say=t=>$('msg').textContent=t
 async function api(url,options){
- const r=await fetch(url,options),v=await r.json()
+ const r=await fetch(url,{...options,headers:{'X-Local':'1',...options?.headers}}),v=await r.json()
+ if(r.status===401){location.replace('/');throw Error('登录已失效')}
  if(!r.ok)throw Error(v)
  return v
 }
@@ -116,6 +117,7 @@ let timer;$('search').oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{off
 load()
 async function settings(method='GET'){
  const s=await api('/settings',{method,headers:{'X-Local':'1'}})
+ $('logout').hidden=!s.admin
  $('state').textContent=s.ready?'原始 Key 已配置':'尚未配置原始 Key'
  $('configure').textContent=s.ready?'更换 NAI 原始 Key':'配置 NAI 原始 Key'
  $('public').textContent=s.tunnel||'公网隧道未连接'
@@ -123,6 +125,8 @@ async function settings(method='GET'){
  copy($('public'),s.tunnel)
  $('copykey').onclick=async()=>{const v=await api('/settings',{headers:{'X-Local':'1'}});await navigator.clipboard.writeText(v.key);say('中转 Key 已复制')}
 }
+$('logout').onclick=async()=>{await api('/logout',{method:'POST'});location.replace('/')}
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
 $('configure').onclick=()=>{
  $('keyError').textContent=''
  $('keyDialog').showModal()

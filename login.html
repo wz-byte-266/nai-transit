@@ -1,0 +1,27 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理员登录 · 墨笺</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5f0;color:#193e35;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;display:grid;place-items:center;min-height:100dvh}
+form{background:white;width:min(390px,92vw);padding:34px;border:1px solid #dee4dd;border-radius:18px;box-shadow:0 15px 45px #153e360c}
+small{letter-spacing:.1em;color:#55766d}h1{font-size:25px;margin:10px 0 24px}
+input,button{display:block;font:inherit;width:100%;padding:12px;border:1px solid #cbd6d1;border-radius:9px;margin-top:8px}
+button{background:#175548;color:white;cursor:pointer;margin-top:18px}button:disabled{opacity:.6}p{color:#ad482f;margin:8px 0 0}
+</style>
+<form><small>墨笺 · NovelAI 提示词库</small><h1>管理员登录</h1>
+<label for="password">管理员密码</label>
+<input id="password" type="password" autocomplete="current-password" placeholder="请输入部署时设置的密码" required autofocus>
+<button>登录控制台</button><p role="alert"></p></form>
+<script>
+const form=document.querySelector('form'),btn=form.querySelector('button'),msg=form.querySelector('p')
+form.onsubmit=async e=>{
+ e.preventDefault()
+ btn.disabled=true
+ msg.textContent=''
+ try{
+  const r=await fetch('/login',{method:'POST',headers:{'X-Local':'1','Content-Type':'application/json'},body:JSON.stringify({password:form.querySelector('input').value})})
+  if(!r.ok){msg.textContent=await r.json();return}
+  location.replace('/')
+ }catch{msg.textContent='连接失败，请稍后再试'}
+ finally{btn.disabled=false}
+}
+</script></html>

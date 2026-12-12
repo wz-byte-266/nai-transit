@@ -50,6 +50,66 @@ function token(){
  cipher.setAuthTag(data.subarray(-16))
  return Buffer.concat([cipher.update(data.subarray(12,-16)),cipher.final()]).toString()
 }
+import {pbkdf2} from 'node:crypto'
+import {promisify} from 'node:util'
+const derive=promisify(pbkdf2)
+const adminPath=creds?creds+'/admin':'data/admin'
+const admin=existsSync(adminPath)?JSON.parse(readFileSync(adminPath,'utf8')):null
+if(process.argv.includes('--vps')&&!admin)throw Error('Run updated VPS installer to set the administrator password')
+const sessions=new Map()
+const attempts=[]
+const lifetime=12*3600
+function html(res,content){
+ res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'private, no-store','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+ res.end(content)
+}
+async function authorize(req,res,path,external,send){
+ if(!admin){
+   if(external){send(404,'未启用公网控制台');return false}
+   return true
+ }
+ const name=external?'__Host-nai_session':'nai_local'
+ const cookie=(req.headers.cookie||'').split(/;\s*/).find(x=>x.startsWith(name+'='))?.slice(name.length+1)
+ const now=Date.now()
+ for(const [id,s] of sessions)if(s.until<=now)sessions.delete(id)
+ const valid=sessions.get(cookie)?.scope===name
+ const setCookie=(id,age)=>res.setHeader('Set-Cookie',name+'='+id+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+age+(external?'; Secure':''))
+ if(external && req.headers['x-forwarded-proto']==='http'){send(403,'请使用 HTTPS 登录');return false}
+ if(req.method!=='GET' && req.headers['x-local']!=='1'){send(403,'请求无效');return false}
+ if(path==='/login' && req.method==='POST'){
+   let size=0,buffers=[]
+   for await(const part of req){
+     if((size+=part.length)>4096){send(413,'输入过长');return false}
+     buffers.push(part)
+   }
+   let password
+   try{password=JSON.parse(Buffer.concat(buffers).toString()).password}catch{}
+   if(typeof password!=='string'||!password){send(400,'请输入管理员密码');return false}
+   while(attempts.length && attempts[0]<Date.now()-60000)attempts.shift()
+   if(attempts.length>=8){send(429,'登录尝试过多，请一分钟后重试');return false}
+   attempts.push(Date.now())
+   const hash=await derive(password,Buffer.from(admin.salt,'hex'),600000,32,'sha256')
+   if(!timingSafeEqual(hash,Buffer.from(admin.hash,'hex'))){send(401,'管理员密码错误');return false}
+   if(valid)sessions.delete(cookie)
+   if(sessions.size>=32)sessions.delete(sessions.keys().next().value)
+   const id=randomBytes(32).toString('hex')
+   sessions.set(id,{scope:name,until:Date.now()+lifetime*1000})
+   setCookie(id,lifetime)
+   send(200,true)
+   return false
+ }
+ if(path==='/logout' && req.method==='POST'){
+   if(valid)sessions.delete(cookie)
+   setCookie('',0)
+   send(200,true)
+   return false
+ }
+ if(valid)return true
+ if(req.method==='GET'&&path==='/')html(res,readFileSync(new URL('./login.html',import.meta.url)))
+ else send(401,'请先登录')
+ return false
+}
+
 async function handle(req,res,external=false){
 
  const send=(code,data)=>{
@@ -60,19 +120,21 @@ async function handle(req,res,external=false){
    if(!external && !(creds && req.headers.host==='127.0.0.1:18787') && req.headers.host!==host+':'+port && req.headers.host!=='localhost:'+port) return send(403,'Host')
    if(!external && req.headers.origin && req.headers.origin!=='http://'+req.headers.host) return send(403,'Origin')
    const url=new URL(req.url,origin), path=url.pathname, query=url.searchParams
-   if(external || path.startsWith('/ai/')){
+   if(!external && path==='/health' && req.method==='GET')return send(200,{tunnel,admin:!!admin})
+   if(path.startsWith('/ai/')){
      if(req.method!=='POST'||!/^\/ai\/(generate-image|generate-image-stream|augment-image|upscale|encode-vibe|classify-image|generate|generate-stream)$/.test(path))return send(404,'未知接口')
      const a=Buffer.from(req.headers.authorization||''),b=Buffer.from('Bearer '+key)
      if(a.length!==b.length||!timingSafeEqual(a,b))return send(401,'中转密钥无效')
    }
-   if(!external && path==='/settings' && req.headers['x-local']==='1'){
+   else if(!await authorize(req,res,path,external,send))return
+   if(path==='/settings' && req.headers['x-local']==='1'){
      if(req.method==='POST')key=rotate()
-     return send(200,{key,tunnel,ready:!!upstreamToken||!!process.env.NAI_TOKEN||existsSync(tokenFile)})
+     return send(200,{key,tunnel,admin:!!admin,ready:!!upstreamToken||!!process.env.NAI_TOKEN||existsSync(tokenFile)})
    }
 
    if(req.method==='GET' && path==='/'){
-     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','X-Frame-Options':'DENY'})
-     return res.end(page)
+
+     return html(res,page)
    }
    const match=path.match(/^\/calls\/(\d+)$/)
    if(req.method==='GET' && match){
@@ -88,7 +150,7 @@ async function handle(req,res,external=false){
        ORDER BY id DESC LIMIT 41 OFFSET ?`).all(cat,cat,q,Number(query.get('offset')||0))
      return send(200,{rows,groups:db.prepare('SELECT category,count(*) n FROM calls GROUP BY category ORDER BY category').all()})
    }
-   const saving=!external && path==='/settings/token' && req.method==='PUT' && req.headers['x-local']==='1'
+   const saving=path==='/settings/token' && req.method==='PUT' && req.headers['x-local']==='1'
    if(!saving && !(match && req.method==='PATCH') && !(req.method==='POST' && /^\/ai\/[a-zA-Z0-9_/-]+$/.test(path))) return send(404,'未知接口')
    let size=0, chunks=[]
    for await(const chunk of req){
@@ -123,7 +185,7 @@ async function handle(req,res,external=false){
    const upstream=https.request({hostname:service+'.novelai.net',path:path+url.search,method:'POST',
      headers:{Authorization:auth,'Content-Type':'application/json','Content-Length':raw.length,Accept:req.headers.accept||'*/*'}},reply=>{
        if(reply.statusCode>=400){reply.resume();finish(reply.statusCode);return send(reply.statusCode,'NovelAI 请求失败')}
-       const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}
+       const headers={'Content-Security-Policy':"sandbox; default-src 'none'",'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}
        for(const h of ['content-type','content-length','content-disposition','content-encoding','retry-after'])
          if(reply.headers[h])headers[h]=reply.headers[h]
        res.writeHead(reply.statusCode,headers)
@@ -172,6 +234,7 @@ if(process.argv.includes('--tunnel') && existsSync('data/cloudflared.exe') && cr
  })
 }
 export {server,handle}
+
 
 
 
