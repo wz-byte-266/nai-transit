@@ -1,0 +1,9 @@
+data/
+.env
+.env.*
+*.key
+*.dpapi
+*.enc
+*.sqlite*
+*.log
+__pycache__/

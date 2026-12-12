@@ -1,0 +1,149 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>墨笺 · NovelAI 提示词库</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5f0;color:#222e2a;font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+header,nav,footer,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{background:#153e36;color:white;padding:18px 5%;justify-content:space-between}
+b{font-size:21px}main{width:90%;max-width:1400px;margin:32px auto}
+input,button,select{font:inherit;border:1px solid #d7ddd6;border-radius:8px;background:white;padding:8px 13px;color:inherit;min-width:0}
+button,select{cursor:pointer}button:hover{background:#edf4ed}button:disabled{opacity:.45}
+header button{background:#ffffff12;border-color:#ffffff42}header button:hover,.primary{background:#217060;color:white}.primary:hover{background:#165045}
+input{flex:1}section{display:grid;grid-template-columns:34% 1fr;gap:20px;margin-top:20px}
+article,aside{background:white;border:1px solid #e2e4de;border-radius:14px;overflow:auto;height:calc(100vh - 215px)}
+article{padding:24px}aside button{display:block;width:100%;text-align:left;border:0;border-radius:0;padding:16px 18px;border-bottom:1px solid #eee;overflow-wrap:anywhere}
+.active{background:#e4efe8;box-shadow:inset 4px 0 #217060}small,footer,p{color:#65766e}small{display:block;margin-top:6px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f7f4;padding:16px;border-radius:10px;font:14px/1.7 Consolas,monospace;max-height:48vh;overflow:auto}
+footer{padding:12px 0}h3{margin:24px 0 8px}.empty{padding:36px;text-align:center}#msg{color:#a54b30}
+@media(max-width:780px){section{display:block}aside{height:auto;max-height:32vh}article{height:auto;margin-top:12px}.bar input{flex-basis:100%}nav input{flex-basis:100%}}
+dialog{border:1px solid #d7ddd6;border-radius:16px;width:min(430px,92vw);padding:26px;color:inherit}
+dialog::backdrop{background:#142f2b66}
+dialog h2{margin:0 0 10px}dialog input{width:100%;margin:8px 0}
+dialog nav{justify-content:flex-end;margin-top:15px}
+#keyError{color:#a54b30}
+</style>
+<header><b>墨笺　<small style="display:inline;color:#bdd8cb;font-size:13px">NovelAI 提示词库</small></b><button id="addr"></button></header>
+<main><div style="margin-bottom:16px"><nav><button id="public">公网地址</button><button id="copykey">复制中转 Key</button><button id="rotate">重置 Key</button><button id="configure">配置 NAI 原始 Key</button><small id="state"></small></nav></div>
+<nav><input id="search" placeholder="搜索名称、分类或完整请求…" type="search"><select id="filter"></select><button id="refresh">刷新</button></nav>
+<div id="msg" role="status"></div>
+<section><aside id="list"></aside><article id="detail"></article></section>
+<footer><button id="prev">上一页</button><span id="num"></span><button id="next">下一页</button></footer>
+<datalist id="cats"></datalist></main>
+<dialog id="keyDialog" aria-labelledby="keyTitle">
+<form id="keyForm" autocomplete="off">
+<h2 id="keyTitle">配置 NovelAI 原始 Key</h2>
+<label for="original">NovelAI API Token</label>
+<input type="password" id="original" autocomplete="new-password" placeholder="粘贴原始 Key" required maxlength="4103" autofocus>
+<small>加密保存在运行中转站的电脑或 VPS 上。保存后立即替换旧值，中转 Key 保持不变。</small>
+<div id="keyError" role="alert"></div>
+<nav><button type="button" id="cancelKey">取消</button><button id="saveKey" class="primary">保存并启用</button></nav>
+</form></dialog>
+<script>
+const $=id=>document.getElementById(id)
+let offset=0,cat='*',current,seq=0,view=0
+const say=t=>$('msg').textContent=t
+async function api(url,options){
+ const r=await fetch(url,options),v=await r.json()
+ if(!r.ok)throw Error(v)
+ return v
+}
+window.onunhandledrejection=e=>say(e.reason.message)
+function add(parent,tag,t=''){let el=document.createElement(tag);el.textContent=t;parent.append(el);return el}
+function copy(el,v){el.onclick=async()=>{await navigator.clipboard.writeText(v);say('已复制')}}
+$('addr').textContent=location.origin+'　复制地址';copy($('addr'),location.origin)
+const meta=r=>new Date(r.created).toLocaleString()+' · '+(r.category||'未分类')+' · '+(r.status===0?'处理中':r.status<0?'连接中断':'HTTP '+r.status)
+async function load(select=true){
+ let s=++seq
+ const {rows,groups}=await api('/calls?'+new URLSearchParams({offset,cat,q:$('search').value}))
+ if(s!==seq)return
+ const f=$('filter'),l=$('list')
+ f.replaceChildren(new Option('全部分类 ('+groups.reduce((a,g)=>a+g.n,0)+')','*'))
+ $('cats').replaceChildren()
+ for(let g of groups){
+ f.add(new Option((g.category||'未分类')+' ('+g.n+')',g.category))
+ if(g.category)$('cats').append(new Option(g.category,g.category))
+ }
+ if(!groups.some(g=>g.category===cat)&&cat!=='*')f.add(new Option(cat||'未分类',cat))
+ f.value=cat;l.replaceChildren()
+ $('prev').disabled=!offset;$('next').disabled=rows.length<=40;$('num').textContent='第 '+(offset/40+1)+' 页'
+ for(let r of rows.slice(0,40)){
+ let btn=add(l,'button',r.title||'#'+r.id+'　'+r.preview)
+ btn.id='r'+r.id;add(btn,'small',meta(r));btn.onclick=()=>show(r.id)
+ }
+ if(!rows.length){
+ ++view;l.textContent='';add(l,'p','暂无匹配记录').className='empty'
+ $('detail').replaceChildren()
+ add($('detail'),'h2',groups.length?'试试其他关键词或分类':'从第一次调用开始')
+ if(!groups.length){
+ add($('detail'),'p','将客户端的 NovelAI API 根地址改为下方地址，保留原来的令牌。调用后点击刷新。')
+ add($('detail'),'pre',location.origin+'\n\nPOST /ai/generate-image\nPOST /ai/generate\nPOST /ai/generate-stream')
+ }
+ }else if(select)show(rows[0].id)
+ else if($('r'+current))$('r'+current).className='active'
+}
+async function show(id){
+ const n=++view,r=await api('/calls/'+id)
+ if(n!==view)return
+ current=id;document.querySelector('.active')?.classList.remove('active');$('r'+id)?.classList.add('active')
+ const d=$('detail'),o=JSON.parse(r.body),p=o.parameters||{}
+ d.replaceChildren();d.scrollTop=0
+ const bar=add(d,'div');bar.className='bar'
+ const name=add(bar,'input'),group=add(bar,'input'),save=add(bar,'button','保存')
+ name.placeholder='为这次调用命名';name.value=r.title
+ group.placeholder='选择或输入分类';group.value=r.category;group.setAttribute('list','cats')
+ save.className='primary'
+ save.onclick=async()=>{
+ await api('/calls/'+id,{method:'PATCH',body:JSON.stringify({title:name.value,category:group.value})})
+ say('已保存 #'+id);if(current===id){if(cat!=='*'&&cat!==group.value.trim())cat='*';await load(false);show(id)}
+ }
+ add(d,'small','#'+id+' · '+meta(r)+' · '+r.path+' · '+(o.model||''))
+ function block(label,value,raw){
+ if(value==null||value==='')return
+ let t=typeof value==='string'?value:JSON.stringify(value,null,2)
+ const h=add(d,'h3',label+'　');copy(add(h,'button','复制'),raw??t);add(d,'pre',t)
+ }
+ block('正向提示词',o.input??o.prompt??p.v4_prompt?.caption?.base_caption)
+ block('负向提示词',p.negative_prompt??p.uc??p.v4_negative_prompt?.caption?.base_caption)
+ block('角色提示词',p.characterPrompts??p.v4_prompt?.caption?.char_captions)
+ block('角色负向提示词',p.v4_negative_prompt?.caption?.char_captions)
+ const more=add(d,'details');add(more,'summary','完整请求 JSON')
+ copy(add(more,'button','复制原始请求'),r.body)
+ more.ontoggle=()=>{if(more.open&&!more.querySelector('pre'))add(more,'pre',JSON.stringify(o,null,2))}
+}
+$('prev').onclick=()=>{offset-=40;load()};$('next').onclick=()=>{offset+=40;load()}
+$('filter').onchange=e=>{cat=e.target.value;offset=0;load()}
+$('refresh').onclick=()=>load()
+let timer;$('search').oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{offset=0;load()},220)}
+load()
+async function settings(method='GET'){
+ const s=await api('/settings',{method,headers:{'X-Local':'1'}})
+ $('state').textContent=s.ready?'原始 Key 已配置':'尚未配置原始 Key'
+ $('configure').textContent=s.ready?'更换 NAI 原始 Key':'配置 NAI 原始 Key'
+ $('public').textContent=s.tunnel||'公网隧道未连接'
+ $('public').disabled=!s.tunnel
+ copy($('public'),s.tunnel)
+ $('copykey').onclick=async()=>{const v=await api('/settings',{headers:{'X-Local':'1'}});await navigator.clipboard.writeText(v.key);say('中转 Key 已复制')}
+}
+$('configure').onclick=()=>{
+ $('keyError').textContent=''
+ $('keyDialog').showModal()
+}
+$('cancelKey').onclick=()=>$('keyDialog').close()
+$('keyDialog').onclose=()=>$('keyForm').reset()
+$('keyForm').onsubmit=async e=>{
+ e.preventDefault()
+ $('saveKey').disabled=true
+ try{
+   await api('/settings/token',{method:'PUT',headers:{'X-Local':'1','Content-Type':'application/json'},body:JSON.stringify({token:$('original').value})})
+   $('keyDialog').close()
+   say('原始 Key 已保存，下一次调用将使用新 Key。')
+   settings()
+ }catch(err){$('keyError').textContent=err.message}
+ finally{$('saveKey').disabled=false}
+}
+$('rotate').onclick=async()=>{if(confirm('旧 Key 将立即失效，继续吗？')){await settings('POST');say('已重置，请重新复制中转 Key')}}
+settings()
+setInterval(()=>settings(),15000)
+</script></html>
+
+
+
