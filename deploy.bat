@@ -1,4 +1,3 @@
 @echo off
-cd /d "%~dp0"
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0deploy.ps1"
-pause
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "%~dp0deploy.ps1" %*
+exit /b %errorlevel%

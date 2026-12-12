@@ -1,32 +1,51 @@
-# NovelAI 个人中转站
+# VPS 无交互部署
 
-推荐使用单人管理的 Debian 12 或 Ubuntu 24.04 VPS，支持 amd64 和 arm64。需要 systemd、Python 3、tar、gzip、CA 证书和 root 或 sudo 权限。无需 Docker，无需开放 8787 和 8788。服务器需要能下载 Node.js 和 GitHub 发布文件，能访问 NovelAI、Cloudflare 以及出站 7844 端口。
+推荐 Debian 12 或 Ubuntu 24.04，支持 amd64 和 arm64。需要 systemd 247+、Python 3、tar、gzip 和 CA 证书。服务器需要访问 Node.js、GitHub、NovelAI 和 Cloudflare，并允许出站 7844。无需开放入站 8787 和 8788。
 
-## 安装
+## Agent 执行方式
 
-Windows 双击 deploy.bat，输入 SSH 登录目标（如 root@example.com）和端口。首次连接时核对主机指纹。脚本通过 scp 上传 nai-vps.py 并通过 SSH 执行。也可以只上传 nai-vps.py，在其目录中运行以下命令。
+在 Windows 项目目录或解压后的部署包中，指定已有 SSH 别名或 user@host。端口和私钥可省略，默认读取 SSH 配置。也可以设置 NAI_SSH_TARGET、NAI_SSH_PORT、NAI_SSH_IDENTITY、NAI_DEPLOY_CONFIG 后执行 deploy.bat。
 
-    sudo python3 nai-vps.py
+    .\deploy.bat -Target root@vps.example.com -Port 22
 
-域名留空使用临时隧道，服务重启后地址会变化。固定地址需要先在 Cloudflare 创建远程管理的 Tunnel，将专用域名的服务配置成 http://127.0.0.1:8788，然后按提示填写域名和 Tunnel Token。切勿将 8787 接入隧道。首次安装或从旧版升级时，请设置至少 10 个字符的管理员密码。以后重新运行安装程序可以更换密码，留空保留原密码。安装完成后登录管理页，点击「配置 NAI 原始 Key」，粘贴令牌并保存。更换后下次调用立即生效。
+脚本使用 SSH 密钥或 ssh-agent，需要已验证并记录的主机公钥，以及 root 或可用 sudo -n 的账户。连接失败直接退出。脚本通过 SCP 上传安装器，通过 SSH 标准输入发送配置，退出时清理远端临时脚本。
+
+如果 Agent 已登录 VPS，只需上传 nai-vps.py 后执行以下命令。root 可省略 sudo -n。
+
+    sudo -n python3 nai-vps.py
+
+首次默认生成随机管理员密码并创建 Cloudflare 快速隧道。升级复用现有凭据、历史库和域名设置。快速隧道每次重启后地址会变化。安装会重启服务并清除登录会话。
+
+退出码为 0 表示本机服务、未登录访问限制和隧道注册已通过检查。标准输出为一行 JSON，进度和错误走标准错误。Agent 应读取 url 字段，并从外部检查 HTTPS 根路径返回管理员登录页、未登录访问 /calls 返回 401。失败时检查 sudo -n journalctl -u nai-transit -n 40 --no-pager。不要把密码或令牌写入日志、聊天和 Git。
+
+    {"status":"ok","url":"https://example.trycloudflare.com","admin":"generated","tunnel":"quick","password_file":"/etc/nai-transit/initial-password"}
+
+首次自动生成的密码保存在 VPS 上仅 root 可读的 /etc/nai-transit/initial-password。请在私人终端查看并存入密码管理器，保存后可以删除该文件。登录校验使用 /etc/nai-transit/admin 中的加盐哈希。忘记密码时用下方配置指定新密码后重跑即可，安装器会清除旧初始密码文件。
+
+## 可选配置
+
+配置文件使用 UTF-8 JSON。以下字段均可省略。请放在仓库外并限制文件读取权限。
+
+- admin_password 指定 10 至 256 个字符的管理员密码。未指定时保留现有密码，首次部署自动生成。
+- domain 填写固定域名，不含协议。使用 - 切回快速隧道。首次使用固定域名时需在 Cloudflare 创建远程管理的 Tunnel，将专用域名指向 http://127.0.0.1:8788，切勿将 8787 暴露到公网。
+- tunnel_token 填写该 Tunnel 的令牌。升级时省略即可沿用原令牌。
+
+Windows 使用本地配置文件，或在 VPS 通过文件或标准输入传递配置。
+
+    .\deploy.bat -Target my-vps -Config C:\private\deploy.json
+    sudo -n python3 nai-vps.py --config /root/deploy.json
+    sudo -n python3 nai-vps.py --config - < /private/deploy.json
 
 ## 使用
 
-部署完成后直接打开输出的 HTTPS 根地址，输入管理员密码。控制台登录有效期为 12 小时，可随时退出。点击公网地址和复制中转 Key，分别填入客户端。绘图路径为 /ai/generate-image。客户端使用 Authorization 请求头，格式为 Bearer 加空格加中转 Key。Cloudflare 会终止公网 HTTPS，请求内容会经过 Cloudflare。
-
-关闭 SSH 不影响中转。也可通过 SSH 访问本机管理端，在个人电脑执行以下命令后打开 http://127.0.0.1:18787 并登录。请替换用户名和地址。自定义 SSH 端口可添加 -p 端口号。
-
-    ssh -N -L 127.0.0.1:18787:127.0.0.1:8787 用户名@VPS地址
+直接打开输出的 HTTPS 地址，输入管理员密码。登录有效期 12 小时。首次登录点击「配置 NAI 原始 Key」保存令牌，再点击「复制中转 Key」。客户端绘图路径为 /ai/generate-image，Authorization 请求头填 Bearer 加空格和中转 Key。Cloudflare 会终止公网 HTTPS，请求内容会经过 Cloudflare。
 
 ## 运维
 
-    sudo systemctl status nai-transit
-    sudo journalctl -u nai-transit -n 50
-    sudo systemctl restart nai-transit
-    sudo systemctl disable --now nai-transit
+    sudo -n systemctl status nai-transit --no-pager
+    sudo -n systemctl restart nai-transit
+    sudo -n systemctl disable --now nai-transit
 
-重跑安装可更新程序、替换令牌或切换隧道。默认保留历史记录和中转 Key。更新前建议先停止服务并备份 /var/lib/nai-transit/data/ 下的 history.sqlite 和 relay.key。管理页保存的令牌使用 AES-256-GCM 加密，密文位于 /var/lib/nai-transit/data/token.enc，解密密钥通过 systemd 从 /etc/nai-transit/wrap 加载。备份时请分别保护这两个文件。旧版 /etc/nai-transit/novelai 明文文件如存在会保留，仅在没有前端配置时使用。历史请求和中转 Key 也未加密，请保护服务器和备份。管理员密码以加盐哈希保存在 /etc/nai-transit/admin。忘记密码可重新运行安装包设置新密码。
+更新前建议停服备份 /var/lib/nai-transit/data/ 和 /etc/nai-transit/。原始 Key 密文为 token.enc，AES-256-GCM 解密密钥在 /etc/nai-transit/wrap。旧版本的 /etc/nai-transit/novelai 明文文件如存在会保留，仅在没有前端配置时使用。历史请求和中转 Key 未加密，请保护服务器和备份。
 
-修改源码后执行 python build.py 重新打包。运行 node test.mjs 、node test-vps.mjs 和 node test-token.mjs 进行模拟测试。
-
-
+修改源码后执行 python build.py 重新生成安装器，使用 python test_deploy.py 验证配置逻辑与包内文件。

@@ -7,3 +7,4 @@ data/
 *.sqlite*
 *.log
 __pycache__/
+deploy*.json

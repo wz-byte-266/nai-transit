@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, sys, subprocess, tempfile, platform, json, hashlib, re, getpass, time, shutil, socket
+import os, sys, subprocess, tempfile, platform, json, hashlib, re, argparse, time, secrets, contextlib, socket
 from pathlib import Path
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
@@ -70,15 +70,7 @@ def runtime(tmp,arch):
     (tmp/'cloudflared').write_bytes(verified(asset['browser_download_url'],asset['digest'].split(':')[1]))
     for f in ['node','cloudflared']:
         (tmp/f).chmod(0o755)
-        subprocess.run([str(tmp/f),'--version'],check=True)
-
-def secret(name,prompt):
-    path=CONF/name
-    value=getpass.getpass(prompt+('（留空保留）' if path.is_file() else '')+' ')
-    value=value.strip()
-    if not value and path.is_file():return
-    if not re.fullmatch(r'[!-~]+',value):sys.exit('令牌不能为空或包含空格')
-    atomic(path,value.encode(),0o600)
+        subprocess.run([str(tmp/f),'--version'],stdout=sys.stderr,check=True)
 
 def atomic(path,content,mode):
     tmp=path.with_suffix('.new')
@@ -86,21 +78,52 @@ def atomic(path,content,mode):
     tmp.chmod(mode)
     tmp.replace(path)
 
-def configure_admin():
+def options():
+    parser=argparse.ArgumentParser(description='Non-interactive nai-transit deployment')
+    parser.add_argument('--config',help='JSON file, or - for stdin')
+    parser.add_argument('--domain',help='Cloudflare hostname, or - for a quick tunnel')
+    args=parser.parse_args()
+    cfg={}
+    if args.config:
+        try:
+            raw=sys.stdin.buffer.read(65537) if args.config=='-' else Path(args.config).read_bytes()
+            if len(raw)>65536:raise ValueError()
+            cfg=json.loads(raw.decode('utf-8-sig'))
+        except (OSError,ValueError):sys.exit('Invalid configuration file')
+        if not isinstance(cfg,dict) or any(k not in ('domain','admin_password','tunnel_token') or not isinstance(v,str) for k,v in cfg.items()):
+            sys.exit('Expected JSON strings: domain, admin_password, tunnel_token')
+    if args.domain is not None:cfg['domain']=args.domain
+    return cfg
+
+def plan(cfg):
+    old=(CONF/'domain').read_text().strip() if (CONF/'domain').exists() else ''
+    domain=cfg.get('domain',old).strip()
+    if domain=='-':domain=''
+    if domain and not re.fullmatch(r'[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}',domain):
+        sys.exit('Invalid Cloudflare hostname')
+    token=cfg.get('tunnel_token')
+    if token is not None and (not domain or not re.fullmatch(r'[!-~]+',token)):
+        sys.exit('Invalid tunnel_token or missing domain')
+    if domain and not token and not (CONF/'cloudflare').is_file():
+        sys.exit('Named tunnel requires tunnel_token')
+    password=cfg.get('admin_password')
+    if password is not None and (not 10<=len(password.strip()) or len(password)>256 or '\n' in password or '\r' in password):
+        sys.exit('admin_password must contain 10 to 256 characters')
+    return domain,token,password
+
+def configure_admin(password):
     path=CONF/'admin'
-    while True:
-        password=getpass.getpass('控制台管理员密码（至少 10 个字符'+('，留空保留当前密码' if path.exists() else '')+'） ')
-        if not password and path.exists():return
-        if not 10<=len(password.strip())<=256:
-            print('请设置 10 到 256 个字符的密码')
-            continue
-        if password!=getpass.getpass('再次输入密码 '):
-            print('两次密码不一致')
-            continue
-        salt=os.urandom(16)
-        digest=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000)
-        atomic(path,json.dumps(dict(salt=salt.hex(),hash=digest.hex())).encode(),0o600)
-        return
+    initial=CONF/'initial-password'
+    if password is None and path.is_file():return 'preserved'
+    generated=password is None
+    if generated:
+        password=secrets.token_urlsafe(32)
+        atomic(initial,(password+'\n').encode(),0o600)
+    salt=os.urandom(16)
+    digest=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000)
+    atomic(path,json.dumps(dict(salt=salt.hex(),hash=digest.hex())).encode(),0o600)
+    if not generated and initial.exists():initial.unlink()
+    return 'generated' if generated else 'configured'
 
 def check():
     for i in range(60):
@@ -113,16 +136,15 @@ def check():
                     if e.code!=status:raise
                 else:sys.exit('公网入口权限检查失败')
             if s['admin'] and s['tunnel']:
-                print('打开以下 HTTPS 地址，使用管理员密码登录并配置原始 Key',s['tunnel'])
-                return
+                return s['tunnel']
         except OSError:pass
         time.sleep(1)
     sys.exit('尚未确认隧道连接，请查看 sudo journalctl -u nai-transit -n 40')
 
-def main():
+def main(cfg):
     if sys.platform!='linux' or os.getuid()!=0 or not Path('/run/systemd/system').exists():
-        sys.exit('请在使用 systemd 的 Linux VPS 上运行 sudo python3 nai-vps.py')
-    if not sys.stdin.isatty():sys.exit('请在交互式 SSH 终端运行')
+        sys.exit('请在使用 systemd 的 Linux VPS 上运行 sudo -n python3 nai-vps.py')
+    domain,token,password=plan(cfg)
     os.umask(0o077)
     arch={'x86_64':'amd64','aarch64':'arm64'}.get(platform.machine())
     if not arch:sys.exit('仅支持 x86_64 和 arm64')
@@ -139,16 +161,11 @@ def main():
             (tmp/name).write_bytes(decompress(b64decode(data)))
         subprocess.run([str(tmp/'node'),'--check',str(tmp/'server.mjs')],check=True)
         CONF.mkdir(mode=0o700,exist_ok=True)
-        old=(CONF/'domain').read_text() if (CONF/'domain').exists() else ''
-        domain=input('已有 Cloudflare 隧道的域名（默认 '+(old or '临时隧道')+'，输入 - 切换临时隧道） ').strip() or old
-        if domain=='-':domain=''
         extra=''
         if domain:
-            if not re.fullmatch(r'[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}',domain):sys.exit('请只填写域名')
-            print('请将该域名的 Cloudflare Tunnel 服务设为 http://127.0.0.1:8788')
-            secret('cloudflare','Cloudflare Tunnel Token')
+            if token:atomic(CONF/'cloudflare',token.encode(),0o600)
             extra='LoadCredential=cloudflare:/etc/nai-transit/cloudflare\nEnvironment=PUBLIC_URL=https://'+domain
-        configure_admin()
+        admin=configure_admin(password)
         if not (CONF/'wrap').exists():
             atomic(CONF/'wrap',os.urandom(32),0o600)
         if (CONF/'novelai').exists():
@@ -160,8 +177,13 @@ def main():
             atomic(ROOT/name,(tmp/name).read_bytes(),0o644 if name in FILES else 0o755)
         atomic(UNIT,SERVICE.format(extra=extra).encode(),0o644)
     for cmd in [['daemon-reload'],['enable','nai-transit'],['restart','nai-transit']]:
-        subprocess.run(['systemctl',*cmd],check=True)
-    check()
+        subprocess.run(['systemctl','--no-ask-password',*cmd],check=True)
+    result=dict(status='ok',url=check(),admin=admin,tunnel='named' if domain else 'quick')
+    if (CONF/'initial-password').is_file():result['password_file']=str(CONF/'initial-password')
+    return result
 
-if __name__=='__main__':main()
-
+if __name__=='__main__':
+    cfg=options()
+    with contextlib.redirect_stdout(sys.stderr):
+        result=main(cfg)
+    print(json.dumps(result))
